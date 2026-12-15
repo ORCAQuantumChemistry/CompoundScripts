@@ -1,0 +1,348 @@
+# Author: Riya Kayal 
+# Last Revised: 03/11/2026
+#
+# This is a compound script that implements the 
+# HEAT composite method by J. Stanton et al.
+# as described in: 
+#
+# J. Stanton  et al. J. Chem. Phys 121, 23, (2004) 
+#
+# E = ΔE_HF(CBS) + ΔE_CCSD(T)(CBS) + ΔE_CCSDT(CBS) + ΔE_CCSDTQ 
+#     + ΔE_scalar_rel + ΔE_ZPE +  ΔE_DBOC +  ΔE_SO
+# 
+#     ... Eq (4) (from above reference)
+#
+# Reference for citation:
+# Kayal, R; Liakos, D; Auer, A; Neese, F, 2026, in preparation.
+#
+# The contributions to the HEAT total energies require 
+# (for TABLE I. in the reference) the following steps:
+#
+#  Step 1. Single point calculations with HF & CCSD(T)/aug-cc-pCVXZ, X = T,Q,5
+#          
+#  Step 2.  A single point calculation with CCSDT(fc)/cc-pVTZ
+#  Step 2a. A single point calculation with CCSDT(fc)/cc-pVQZ
+#  Step 2b. A single point calculation with CCSD(T)(fc)/cc-pVTZ
+#  Step 2c. A single point calculation with CCSD(T)(fc)/cc-pVQZ
+#
+#  Step 3.  A single point calculation with CCSDT(fc)/cc-pVDZ
+#  Step 3a. A single point calculation with CCSDTQ(fc)/cc-pVDZ
+#
+#  Step 4:  A single point calculation with CCSD(T)/aug-cc-pCVTZ 	
+#  Step 4a: A single point calculation with DKH CCSD(T)/aug-cc-pCVTZ-DK
+#  (basis set currently not available in ORCA 6.1.0, externally added. 
+#  Please use the augccpcvtz_dk.bas or get it from https://www.basissetexchange.org)	
+#
+#  Step 5.  A single point calculation with CCSD(T)/cc-pVQZ for harmonic ZPE
+#  Step 5a.  A geometry optimization with r2scan/def2-QZVPP
+#  Step 5b.  A single point VPT2 correction with r2scan/def2-QZVPP
+#
+#  Step 6:  A single point DBOC calculation with HF/aug-cc-pVTZ
+#
+#  Step 7:  A single point SOC calculation with HF/aug-cc-pV5Z
+#
+# ---------------------------------------------------------------
+# --------------------  Variables  ------------------------------                
+# ----------   Variables that could be adjusted using 'with'-----
+
+Variable molecule = "H2.xyz";
+Variable charge = 0;
+Variable mult   = 1;
+            
+# -----------------  Rest of variables --------------------------
+variable FinalEnergy ;
+variable E0_X, E0_Y, E0_Z ;
+variable E_CORR_Y, E_CORR_Z ;
+variable E_CCSDT_X, E_CCSDT_Y ;
+variable E_corr_CCSDT_TZ,  E_corr_CCSDT_QZ ;
+variable E_corr_CCSDPT_TZ, E_corr_CCSDPT_QZ ;
+variable E_HF_CBS ;          # 1st term
+variable E_CCSDPT_CBS ;      # 2nd term
+variable CBS_corr_CCSDPT ;   # 3rd term
+variable CBS_corr_CCSDT ;    # 3rd term
+variable deltaE_CCSDT_CBS ;  # 3rd term
+variable E_CCSDT_DZ ;        # 4th term
+variable E_CCSDTQ_DZ ;       # 4th term
+variable E_CCSDPT_rel ;      # 5th term
+variable E_CCSDPT_nonrel ;   # 5th term
+variable ZPE_harm = 0 ;      # 6th term
+variable Anh_correction = 0 ;# 6th term
+variable ZPE ;               # 6th term
+variable E_DBOC ;            # 7th term
+variable E_SO = 0.0;         # 8th term
+variable factor = 1.0;
+variable c_TZ = 3.0; # cardinality of basis set
+variable c_QZ = 4.0; # cardinality of basis set
+variable c_5Z = 5.0; # cardinality of basis set
+variable beta = 3.0; # power in the correlation
+variable HartreeTocm_1 = 219474.63; # Hartree to cm^(-1)
+
+# Note : ZPE calculations are at present done with harmonic ZPE + Anharmonic
+# VPT2 correction (r2scan/def2-QZVPP optimized geometry, r2scan/def2-QZVPP/VPT2)
+#
+# UHF CCSDTQ calculations will require roughly 50,000 maxcore
+# with PAL8 even for diatomics 
+# So likely to crash on smaller machines. Also, MaxDIIS=10 
+# will be required for CC jobs for some cases like C2 molecule, adjust accordingly. 
+# Default is MaxDIIS=5.
+
+# ------------------------------------------------------------------------
+# JOB #1
+# A single point HF / aug-cc-pCVTZ calculation
+# Basis set extrapolation needed with aug-cc-pCVXZ , X = T ,Q ,5
+# We need to extrapolate the HF energy
+# and the CCSD(T) correlation energy separately .
+# For 1st and 2nd terms in eq (4)
+# Note: we also check if the geometry is a true HF minimum with
+# the HF stability analysis .
+# ------------------------------------------------------------------------
+New_Step
+    ! HF aug-cc-pCVTZ VeryTightSCF
+    %SCF
+        Guess PModel
+        STABPerform true
+    End
+* xyzfile &{ charge } &{ mult } &{ molecule }
+Step_End
+E0_X.readProperty(propertyName="JOB_INFO_TOTAL_EN") ;
+
+# ------------------------------------------------------------------------
+# JOB #2
+# A single point CCSD(T)/aug-cc-pCVQZ calculation
+# For 1st and 2nd terms in eq (4)
+# ------------------------------------------------------------------------
+New_Step
+  ! CCSD(T) aug-cc-pCVQZ VeryTightSCF NoFrozenCore
+Step_End
+E0_Y.readProperty(propertyName="MDCI_REF_ENERGY") ;
+E_CORR_Y.readProperty(propertyName="MDCI_CORR_ENERGY") ;
+
+# ------------------------------------------------------------------------
+# JOB #3
+# A single point CCSD(T)/aug-cc-pCV5Z calculation
+# # For 1st and 2nd terms in eq (4)
+# ------------------------------------------------------------------------
+New_Step
+  ! AUTOCI-CCSD(T) aug-cc-pCV5Z VeryTightSCF NoFrozenCore
+    % AUTOCI maxdiis 10 end
+Step_End
+E0_Z.readProperty(propertyName="AUTOCI_REF_ENERGY") ;
+E_CORR_Z.readProperty (propertyName="AUTOCI_CORR_ENERGY") ;
+
+# ------------------------------------------------------------------------
+# JOB #4
+# A single point CCSD(T)/cc-pVTZ(fc) calculation
+# For 3rd term in eq (4)
+# T = cc-pVTZ, Q = cc-pVQZ
+# deltaE_CCSDT = E (T,Q)_CCSDT(fc) - E (T,Q)_CCSD(T)(fc)
+# ------------------------------------------------------------------------
+New_Step
+! CCSD(T) cc-pVTZ VeryTightSCF
+Step_End
+E_corr_CCSDPT_TZ.readProperty(propertyName="MDCI_CORR_ENERGY") ;
+
+# ------------------------------------------------------------------------
+# JOB #5
+# A single point CCSD(T)/cc-pVQZ(fc) calculation
+# For 3 rd term in eq (4)
+# ------------------------------------------------------------------------
+New_Step
+! CCSD(T) cc-pVQZ VeryTightSCF
+Step_End
+E_corr_CCSDPT_QZ.readProperty(propertyName="MDCI_CORR_ENERGY") ;
+
+# ------------------------------------------------------------------------
+# JOB #6
+# A single point CCSDT/cc-pVTZ(fc) calculation
+# For 3rd term in eq (4)
+# ------------------------------------------------------------------------
+New_Step
+! UHF AUTOCI-CCSDT cc-pVTZ VeryTightSCF
+Step_End
+E_corr_CCSDT_TZ.readProperty(propertyName="AUTOCI_CORR_ENERGY") ;
+
+# ------------------------------------------------------------------------
+# JOB #7
+# A single point CCSDT/cc-pVQZ(fc) calculation
+# For 3 rd term in eq (4)
+# ------------------------------------------------------------------------
+New_Step
+! UHF AUTOCI-CCSDT cc-pVQZ VeryTightSCF
+Step_End
+E_corr_CCSDT_QZ.readProperty(propertyName="AUTOCI_CORR_ENERGY") ;
+
+# ------------------------------------------------------------------------
+# JOB #8
+# A single point CCSDT/cc-pVDZ(fc) calculation
+# For 4th term in eq (4)
+# deltaE_CCSDTQ = E(cc-pVDZ)_CCSDTQ(fc) - E(cc-pVDZ)_CCSDT(fc)
+# ------------------------------------------------------------------------
+New_Step
+! UHF AUTOCI-CCSDT cc-pVDZ VeryTightSCF
+Step_End
+E_CCSDT_DZ.readProperty(propertyName="JOB_INFO_TOTAL_EN") ;
+
+# ------------------------------------------------------------------------
+# JOB #9
+# A single point CCSDTQ/cc-pVDZ(fc) calculation
+# For 4th term in eq (4)
+# ------------------------------------------------------------------------
+New_Step
+! UHF AUTOCI-CCSDTQ cc-pVDZ VeryTightSCF
+% AUTOCI maxdiis 10 end
+Step_End
+E_CCSDTQ_DZ.readProperty(propertyName="JOB_INFO_TOTAL_EN") ;
+
+# ------------------------------------------------------------------------
+# JOB #10
+# A single point CCSD(T)/aug-cc-pCVTZ calculation
+# For 5th term in eq (4)
+# ------------------------------------------------------------------------
+New_Step
+! CCSD(T) aug-cc-pCVTZ VeryTightSCF NoFrozenCore PModel
+STEP_END
+E_CCSDPT_nonrel.readProperty(propertyName="JOB_INFO_TOTAL_EN") ;
+
+# ------------------------------------------------------------------------
+# JOB #11
+# A single point DKH CCSD(T)/aug-cc-pCVTZ-DK calculation
+# For 5 th term in eq (4)
+# ------------------------------------------------------------------------
+New_Step
+! DKH CCSD(T) VeryTightSCF NoFrozenCore PModel
+% basis
+ #read an externally specified orbital basis
+    GTOName = "augccpcvtz_dk.bas"
+  end
+Step_End
+E_CCSDPT_rel.readProperty(propertyName="JOB_INFO_TOTAL_EN") ;
+
+# ------------------------------------------------------------------------
+# JOB #12
+# A single point CCSD(T)/cc-pVQZ calculation for ZPE
+# For 6th term in eq (4)
+# ------------------------------------------------------------------------
+New_Step
+! CCSD(T) cc-pVQZ VeryTightSCF NoFrozenCore FREQ PModel
+Step_End
+ZPE_harm.readProperty(propertyName="THERMO_ZPE") ;
+
+# ------------------------------------------------------------------------
+# JOB #13
+# An r2scan/def2-QZVPP geometry optimization
+# For 6th term in eq (4)
+# ------------------------------------------------------------------------
+New_Step
+! r2scan D4 def2-QZVPP ExtremeSCF NORI VeryTightOpt FREQ RefGrid 
+%base "opt_r2scan"
+Step_End
+
+# ------------------------------------------------------------------------
+# JOB #14
+# A single point r2scan/def2-QZVPP VPT2 correction
+# For 6th term in eq (4)
+# ------------------------------------------------------------------------
+New_Step
+  ! r2scan D4 def2-QZVPP ExtremeSCF NORI VPT2 RefGrid 
+  %vpt2
+    VPT2                On
+    HessianCutoff       1e-12
+    PrintLevel          4
+  end
+ * xyzfile &{ charge } &{ mult } opt_r2scan.xyz
+Step_End
+Anh_correction.ReadProperty(propertyName="VPT2_ZPE_ANHARMONIC_CORR");
+
+# ------------------------------------------------------------------------
+# JOB #15
+# A single point DBOC HF/aug-cc-pVTZ calculation
+# For 7th term in eq (4)
+# ------------------------------------------------------------------------
+New_Step
+! HF DBOC aug-cc-pVTZ VeryTightSCF PModel
+Step_End
+E_DBOC.readProperty(propertyName="DBOC_ENERGY") ;
+
+# ------------------------------------------------------------------------
+# JOB #16
+# A single point SOC calculation
+# spin orbit CI/X2C-TZVPall
+# For 8th term in eq (4)
+# For open-shell , replace "RHF" with "ROHF"
+# ------------------------------------------------------------------------
+New_Step
+! RHF X2C X2C-TZVPall X2C/J VeryTightSCF nofrozencore PModel
+% rel SOCEnergy SOCEN_SOCCI
+      SOCCIMaxNOrb 512
+      SOCCIMaxECSF 1.5
+  end
+  Step_End
+E_SO.readProperty(propertyName="SOC_ENERGY_CORRECTION") ;
+
+# ------------------------------------------------------------------------
+# Term 1: E_HF ( CBS ) : 3 Point extrapolation
+# Reference : D . Feller , J . Chem . Phys . 96 , 6104 (1992)
+# ------------------------------------------------------------------------
+E_HF_CBS = ( E0_X * E0_Z - E0_Y * E0_Y ) /( E0_X + E0_Z - 2 * E0_Y ) ;
+
+# ------------------------------------------------------------------------
+# Term 2: E_CCSD ( T ) ( CBS ) : 2 Point extrapolation of QZ , 5 Z
+# Reference : T . Helgaker , W . Klopper , H . Koch , and J . Noga ,
+# J . Chem . Phys . 106 , 9639 (1997)
+# ------------------------------------------------------------------------
+factor = 1.0/( c_QZ ^ beta - c_5Z ^ beta ) ;
+E_CCSDPT_CBS = ( c_QZ ^ beta * E_CORR_Y - c_5Z ^ beta * E_CORR_Z ) * factor ;
+
+# ------------------------------------------------------------------------
+# Term 3: TZ , QZ extrpolation for CCSD ( T ) & CCSDT
+# Reference : T . Helgaker , W . Klopper , H . Koch , and J . Noga ,
+# J . Chem . Phys . 106 , 9639 (1997)
+# ------------------------------------------------------------------------
+factor = 1/( c_TZ ^ beta - c_QZ ^ beta ) ;
+CBS_corr_CCSDPT = ( c_TZ ^ beta * E_corr_CCSDPT_TZ -c_QZ ^ beta * E_corr_CCSDPT_QZ ) * factor ;
+CBS_corr_CCSDT = ( c_TZ ^ beta * E_corr_CCSDT_TZ -c_QZ ^ beta * E_corr_CCSDT_QZ ) * factor ;
+deltaE_CCSDT_CBS = CBS_corr_CCSDT - CBS_corr_CCSDPT ;
+
+# ------------------------------------------------------------------------
+# Total ZPE
+# ------------------------------------------------------------------------
+ZPE =  ZPE_harm + Anh_correction/HartreeTocm_1 ;
+
+# ------------------------------------------------------------------------
+# Finally sum all contributions
+# ------------------------------------------------------------------------
+FinalEnergy = E_HF_CBS + E_CCSDPT_CBS + deltaE_CCSDT_CBS + ZPE+ E_CCSDTQ_DZ - E_CCSDT_DZ + E_CCSDPT_rel - E_CCSDPT_nonrel ;
+
+# ------------------------------------------------------------------------
+print("\n\n-------------------------------------------------------\n");
+print("-------------------------------------------------------\n");
+print("        ORCA - HEAT : A variant of the \ n " ) ;
+print("HEAT composite method by J. Stanton et al. \ n " ) ;
+print("J . Stanton et al . J . Chem . Phys 121 , 23 , (2004) \ n");
+print("     J. Stanton  et al. J. Chem. Phys 121, 23, (2004) \n ");
+print("E = DE_HF(CBS) + DE_CCSD(T)(CBS) + DE_CCSDT(CBS) + DE_CCSDTQ\n");
+print("    + DE_scalar_rel + DE_ZPE + DE_DBOC + DE_SO \n");
+print("                (all energies in Hartrees)       \n");  
+print(" Molecule          :    %s\n", molecule);
+print(" Charge            :    %18d\n", charge);
+print(" Mult              :    %18d\n", mult);
+print(" E0_X              :    %18.10lf\n", E0_X);
+print(" E0_Y              :    %18.10lf\n", E0_Y);
+print(" E0_Z              :    %18.10lf\n", E0_Z);
+print(" E0_CBS            :    %18.10lf\n", E_HF_CBS);
+print(" E_CCSDPT_CBS      :    %18.10lf\n", E_CCSDPT_CBS);
+print(" DE_CCSDT_CBS      :    %18.10lf\n", deltaE_CCSDT_CBS);
+print(" E_CCSDT_DZ        :    %18.10lf\n", E_CCSDT_DZ);
+print(" E_CCSDTQ_DZ       :    %18.10lf\n", E_CCSDTQ_DZ);
+print(" DE_CCSDTQ         :    %18.10lf\n", E_CCSDTQ_DZ - E_CCSDT_DZ);
+print(" DE_scalar_rel     :    %18.10lf\n", E_CCSDPT_rel - E_CCSDPT_nonrel);
+print(" ZPE               :    %18.10lf\n", ZPE);
+print(" DE_DBOC           :    %18.10lf\n", E_DBOC);
+print(" DE_SO             :    %18.10lf\n", E_SO);
+print(" Final Energy      :    %18.10lf\n", FinalEnergy);
+print(" ------------------------------------------------------------\n");
+print(" ------------------------------------------------------------\n\n");
+
+
+EndRun 
+
